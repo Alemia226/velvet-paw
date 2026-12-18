@@ -3,7 +3,9 @@
 import { TILE, COLS, ROWS } from "./levels.js";
 import { VIEW_W, VIEW_H, TUNING } from "./engine.js";
 
-const GEM_COLORS = ["#6ee7ff", "#ff7ad9", "#ffd76a", "#8dff9a", "#b79aff"];
+// Gems own cyan, the exit owns warm gold: nothing else on the floor
+// competes with those two signals.
+const GEM_COLOR = "#4df0ff";
 
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -20,7 +22,7 @@ function drawFloor(ctx, level) {
     for (let tx = 0; tx < COLS; tx++) {
       const ch = level.def.map[ty][tx];
       if (ch === "#") continue;
-      ctx.fillStyle = (tx + ty) % 2 ? "#2b355c" : "#313d68";
+      ctx.fillStyle = (tx + ty) % 2 ? "#222a45" : "#262f4e";
       ctx.fillRect(tx * TILE, ty * TILE, TILE, TILE);
     }
   }
@@ -34,15 +36,45 @@ function drawFloor(ctx, level) {
   }
 }
 
+// Patrol routes dotted on the floor: the plannable AI, readable at a
+// glance. Drawn under walls/cases so cover clips the line naturally.
+function drawPatrolRoutes(ctx, level) {
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const g of level.guards) {
+    if (g.path.length < 2) continue;
+    ctx.strokeStyle = "rgba(255,224,160,0.30)";
+    ctx.lineWidth = 3.4;
+    ctx.setLineDash([0.1, 11]);
+    ctx.beginPath();
+    g.path.forEach((pt, i) => (i ? ctx.lineTo(pt.x, pt.y) : ctx.moveTo(pt.x, pt.y)));
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    for (const pt of g.path) {
+      ctx.fillStyle = "rgba(20,26,48,0.85)";
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "rgba(255,224,160,0.75)";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, 5.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = "rgba(255,224,160,0.9)";
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, 1.8, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function drawWalls(ctx, level) {
   for (const s of level.solids) {
     if (s.kind === "wall") {
-      ctx.fillStyle = "#1a2242";
+      ctx.fillStyle = "#141b36";
       ctx.fillRect(s.x, s.y, s.w, s.h);
-      ctx.fillStyle = "#4a5fa8";
+      ctx.fillStyle = "#5a71bd";
       ctx.fillRect(s.x, s.y, s.w, 7);
-      ctx.strokeStyle = "rgba(140,165,230,0.4)";
-      ctx.lineWidth = 1;
+      ctx.fillStyle = "rgba(90,113,189,0.35)";
+      ctx.fillRect(s.x, s.y + s.h - 4, s.w, 4);
+      ctx.strokeStyle = "rgba(165,188,245,0.65)";
+      ctx.lineWidth = 1.6;
       ctx.strokeRect(s.x + 0.5, s.y + 0.5, s.w - 1, s.h - 1);
     }
   }
@@ -76,7 +108,7 @@ function drawCases(ctx, level) {
     ctx.lineWidth = 2;
     roundRect(ctx, s.x + 2, s.y + 2, s.w - 4, s.h - 4, 6); ctx.stroke();
     // A tiny treasure silhouette inside the glass.
-    ctx.fillStyle = "#ffd76a";
+    ctx.fillStyle = "#a87f45";
     const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
     ctx.beginPath();
     ctx.moveTo(cx, cy - 8); ctx.lineTo(cx + 6, cy); ctx.lineTo(cx, cy + 8); ctx.lineTo(cx - 6, cy);
@@ -99,64 +131,106 @@ function drawCases(ctx, level) {
   }
 }
 
-function drawExit(ctx, level) {
+function drawExit(ctx, level, time) {
   const e = level.exit;
   const open = level.gemsGot >= level.def.quota;
+  const pulse = 0.5 + 0.5 * Math.sin(time * 3.2);
+  // Warm-gold light spill + chevron trail on the floor leading in, so the
+  // goal reads from across the room whether locked or open.
   ctx.save();
   ctx.translate(e.x, e.y);
-  const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 52);
-  glow.addColorStop(0, open ? "rgba(90,255,150,0.5)" : "rgba(255,90,90,0.35)");
-  glow.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = glow;
-  ctx.beginPath(); ctx.arc(0, 0, 52, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = open ? "#1d5c38" : "#5c2430";
-  roundRect(ctx, -17, -20, 34, 40, 5); ctx.fill();
-  ctx.strokeStyle = open ? "#7dffb0" : "#ff8a8a";
-  ctx.lineWidth = 3;
-  roundRect(ctx, -17, -20, 34, 40, 5); ctx.stroke();
-  ctx.fillStyle = "#ffd76a";
-  ctx.beginPath(); ctx.arc(9, 0, 3.4, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 11px system-ui, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText(open ? "EXIT" : "LOCKED", 0, -26);
-  if (!open) {
-    ctx.strokeStyle = "#ffd76a";
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(0, -2, 6, Math.PI, 0); ctx.stroke();
-    ctx.fillStyle = "#ffd76a";
-    roundRect(ctx, -7, -2, 14, 12, 3); ctx.fill();
+  const spill = ctx.createRadialGradient(0, 0, 4, 0, 0, 78);
+  spill.addColorStop(0, open ? "rgba(255,205,80,0.55)" : "rgba(255,170,60,0.34)");
+  spill.addColorStop(1, "rgba(255,170,60,0)");
+  ctx.fillStyle = spill;
+  ctx.beginPath(); ctx.arc(0, 0, 78, 0, Math.PI * 2); ctx.fill();
+  for (let i = 0; i < 3; i++) {
+    const cx = -38 - i * 26;
+    ctx.strokeStyle = `rgba(255,205,80,${0.85 - i * 0.24 + pulse * 0.1})`;
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, -11); ctx.lineTo(cx + 5, 0); ctx.lineTo(cx - 7, 11);
+    ctx.stroke();
   }
+  // Glowing gold door frame; the door itself is green when open, deep red
+  // with a big gold padlock when locked.
+  ctx.shadowColor = open ? "rgba(255,215,106,0.95)" : "rgba(255,170,60,0.8)";
+  ctx.shadowBlur = 16 + pulse * 8;
+  ctx.strokeStyle = "#ffd76a";
+  ctx.lineWidth = 4.5;
+  roundRect(ctx, -19, -23, 38, 46, 6); ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = open ? "#1e7a44" : "#6e2233";
+  roundRect(ctx, -16, -20, 32, 40, 5); ctx.fill();
+  ctx.strokeStyle = open ? "#8dffb4" : "#ff9a9a";
+  ctx.lineWidth = 2;
+  roundRect(ctx, -16, -20, 32, 40, 5); ctx.stroke();
+  ctx.fillStyle = "rgba(255,255,255,0.16)";
+  ctx.fillRect(-13, -17, 6, 34);
+  if (open) {
+    ctx.fillStyle = "#ffd76a";
+    ctx.beginPath(); ctx.arc(9, 0, 3.6, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.strokeStyle = "#ffd76a";
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, -3, 7.5, Math.PI, 0); ctx.stroke();
+    ctx.fillStyle = "#ffd76a";
+    roundRect(ctx, -9, -3, 18, 15, 3.5); ctx.fill();
+    ctx.fillStyle = "#6e2233";
+    ctx.beginPath(); ctx.arc(0, 3, 2.8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(-1.4, 3, 2.8, 5);
+  }
+  // Label on a dark pill so it survives thumbnail scaling.
+  ctx.font = "bold 12px system-ui, sans-serif";
+  const label = open ? "EXIT ▸" : "🔒 LOCKED";
+  const tw = ctx.measureText(label).width + 16;
+  ctx.fillStyle = "rgba(8,11,26,0.88)";
+  roundRect(ctx, -tw / 2, -44, tw, 18, 9); ctx.fill();
+  ctx.strokeStyle = open ? "#8dffb4" : "#ffd76a";
+  ctx.lineWidth = 1.6;
+  roundRect(ctx, -tw / 2, -44, tw, 18, 9); ctx.stroke();
+  ctx.fillStyle = open ? "#8dffb4" : "#ffd76a";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, 0, -34.5);
+  ctx.textBaseline = "alphabetic";
   ctx.restore();
 }
 
 function drawGems(ctx, level) {
-  level.gems.forEach((gem, i) => {
+  level.gems.forEach((gem) => {
     if (gem.taken) return;
     const bob = Math.sin(level.time * 2.6 + gem.phase) * 3;
-    const color = GEM_COLORS[i % GEM_COLORS.length];
     ctx.save();
     ctx.translate(gem.x, gem.y + bob);
-    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
-    glow.addColorStop(0, color + "88");
-    glow.addColorStop(1, "rgba(0,0,0,0)");
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 30);
+    glow.addColorStop(0, "rgba(77,240,255,0.55)");
+    glow.addColorStop(1, "rgba(77,240,255,0)");
     ctx.fillStyle = glow;
-    ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(0, 0, 30, 0, Math.PI * 2); ctx.fill();
+    // One exclusive cyan, dark outline, white crown facet: loot at a glance.
     ctx.beginPath();
-    ctx.moveTo(0, -13); ctx.lineTo(9, -3); ctx.lineTo(0, 13); ctx.lineTo(-9, -3);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.moveTo(0, -15); ctx.lineTo(10.5, -3.5); ctx.lineTo(0, 15); ctx.lineTo(-10.5, -3.5);
+    ctx.closePath();
+    ctx.fillStyle = GEM_COLOR;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(6,40,52,0.9)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
     ctx.beginPath();
-    ctx.moveTo(0, -13); ctx.lineTo(9, -3); ctx.lineTo(-9, -3);
+    ctx.moveTo(0, -15); ctx.lineTo(10.5, -3.5); ctx.lineTo(-10.5, -3.5);
     ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.95)";
+    ctx.beginPath(); ctx.arc(-3.5, -8, 1.8, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   });
 }
 
 // Vision cone polygon, ray-marched so walls and cases cut the light.
 function conePath(ctx, level, watcher, range, fov) {
-  const rays = 26;
+  const rays = 48;
   ctx.beginPath();
   ctx.moveTo(watcher.x, watcher.y);
   for (let i = 0; i <= rays; i++) {
@@ -176,29 +250,45 @@ function conePath(ctx, level, watcher, range, fov) {
 function drawCones(ctx, level) {
   ctx.save();
   ctx.globalCompositeOperation = "lighter";
+  // Interior stays in the 15-25% band with a near-bright/far-faint falloff;
+  // a sharp rim carries the exact danger boundary.
+  const coneFill = (watcher, range, stops, rim) => {
+    const grad = ctx.createRadialGradient(watcher.x, watcher.y, 6, watcher.x, watcher.y, range);
+    for (const [at, color] of stops) grad.addColorStop(at, color);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 2.6;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+  };
   for (const cam of level.cameras) {
     conePath(ctx, level, cam, TUNING.CAMERA_RANGE, TUNING.CAMERA_FOV);
-    ctx.fillStyle = cam.detect > 0.05 ? "rgba(255,70,70,0.45)" : "rgba(255,120,120,0.26)";
-    ctx.fill();
+    if (cam.detect > 0.05) {
+      coneFill(cam, TUNING.CAMERA_RANGE,
+        [[0, "rgba(255,80,70,0.34)"], [0.55, "rgba(255,80,70,0.20)"], [1, "rgba(255,80,70,0.04)"]],
+        "rgba(255,110,100,0.95)");
+    } else {
+      coneFill(cam, TUNING.CAMERA_RANGE,
+        [[0, "rgba(255,130,130,0.25)"], [0.55, "rgba(255,130,130,0.15)"], [1, "rgba(255,130,130,0.03)"]],
+        "rgba(255,150,150,0.8)");
+    }
   }
   for (const g of level.guards) {
     conePath(ctx, level, g, TUNING.VISION_RANGE, TUNING.VISION_FOV);
-    const grad = ctx.createRadialGradient(g.x, g.y, 8, g.x, g.y, TUNING.VISION_RANGE);
     if (g.state === "chase") {
-      grad.addColorStop(0, "rgba(255,70,60,0.75)");
-      grad.addColorStop(1, "rgba(255,70,60,0.12)");
+      coneFill(g, TUNING.VISION_RANGE,
+        [[0, "rgba(255,70,55,0.38)"], [0.55, "rgba(255,70,55,0.23)"], [1, "rgba(255,70,55,0.05)"]],
+        "rgba(255,95,80,1)");
     } else if (g.detect > 0.05) {
-      grad.addColorStop(0, "rgba(255,175,55,0.75)");
-      grad.addColorStop(1, "rgba(255,175,55,0.12)");
+      coneFill(g, TUNING.VISION_RANGE,
+        [[0, "rgba(255,160,50,0.38)"], [0.55, "rgba(255,160,50,0.24)"], [1, "rgba(255,160,50,0.05)"]],
+        "rgba(255,180,80,0.98)");
     } else {
-      grad.addColorStop(0, "rgba(255,214,95,0.62)");
-      grad.addColorStop(1, "rgba(255,214,95,0.10)");
+      coneFill(g, TUNING.VISION_RANGE,
+        [[0, "rgba(255,214,95,0.32)"], [0.55, "rgba(255,214,95,0.20)"], [1, "rgba(255,214,95,0.04)"]],
+        "rgba(255,226,150,0.9)");
     }
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.strokeStyle = g.state === "chase" ? "rgba(255,90,80,0.65)" : "rgba(255,220,130,0.45)";
-    ctx.lineWidth = 2;
-    ctx.stroke();
   }
   ctx.restore();
 }
@@ -249,21 +339,34 @@ function drawGuard(ctx, g, time) {
   ctx.beginPath(); ctx.arc(8, 0, 2.6, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 
-  // Alert meter + symbol: the core stealth readout.
+  // Alert meter + symbol: the core stealth readout, sized for thumbnails.
   if (g.detect > 0.03 || g.state === "chase") {
-    const w = 40;
-    ctx.fillStyle = "rgba(0,0,0,0.65)";
-    roundRect(ctx, g.x - w / 2, g.y - 38, w, 8, 4); ctx.fill();
-    ctx.fillStyle = g.state === "chase" ? "#ff4040" : g.detect > 0.6 ? "#ff8a3d" : "#ffd76a";
-    roundRect(ctx, g.x - w / 2 + 1.5, g.y - 36.5, (w - 3) * Math.min(1, g.detect), 5, 2.5); ctx.fill();
-    ctx.font = "bold 20px system-ui, sans-serif";
+    const w = 46;
+    const hot = g.state === "chase" ? "#ff4040" : g.detect > 0.6 ? "#ff8a3d" : "#ffd76a";
+    ctx.fillStyle = "rgba(0,0,0,0.72)";
+    roundRect(ctx, g.x - w / 2, g.y - 40, w, 9, 4.5); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 1;
+    roundRect(ctx, g.x - w / 2, g.y - 40, w, 9, 4.5); ctx.stroke();
+    ctx.fillStyle = hot;
+    roundRect(ctx, g.x - w / 2 + 1.5, g.y - 38.5, (w - 3) * Math.min(1, g.detect), 6, 3); ctx.fill();
+    // ?/! badge: dark disc, thick colored ring, heavy glyph.
+    const bx = g.x, by = Math.max(17, g.y - 58);
+    ctx.fillStyle = "rgba(8,11,26,0.92)";
+    ctx.beginPath(); ctx.arc(bx, by, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hot;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(bx, by, 13, 0, Math.PI * 2); ctx.stroke();
+    ctx.font = "900 21px system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = "rgba(0,0,0,0.7)";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "rgba(0,0,0,0.85)";
     const mark = g.state === "chase" ? "!" : "?";
-    ctx.strokeText(mark, g.x, g.y - 44);
-    ctx.fillStyle = g.state === "chase" ? "#ff5050" : "#ffd76a";
-    ctx.fillText(mark, g.x, g.y - 44);
+    ctx.strokeText(mark, bx, by + 1);
+    ctx.fillStyle = hot;
+    ctx.fillText(mark, bx, by + 1);
+    ctx.textBaseline = "alphabetic";
   }
 }
 
@@ -289,9 +392,24 @@ function drawCamera(ctx, cam) {
   }
 }
 
+function nearCover(level, p) {
+  if (level.plants.some((pl) => Math.hypot(pl.x - p.x, pl.y - p.y) < 30)) return true;
+  return level.solids.some((s) => {
+    const nx = Math.max(s.x, Math.min(p.x, s.x + s.w));
+    const ny = Math.max(s.y, Math.min(p.y, s.y + s.h));
+    return Math.hypot(p.x - nx, p.y - ny) < 20;
+  });
+}
+
 function drawPlayer(ctx, level, time) {
   const p = level.player;
-  shadow(ctx, p.x, p.y, 14);
+  // Soft teal pool under the hero: top of the brightness hierarchy.
+  const pool = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 34);
+  pool.addColorStop(0, "rgba(95,242,208,0.30)");
+  pool.addColorStop(1, "rgba(95,242,208,0)");
+  ctx.fillStyle = pool;
+  ctx.beginPath(); ctx.arc(p.x, p.y, 34, 0, Math.PI * 2); ctx.fill();
+  shadow(ctx, p.x, p.y, 15);
   ctx.save();
   ctx.translate(p.x, p.y);
   if (p.grace > 0 && Math.floor(time * 10) % 2 === 0) ctx.globalAlpha = 0.45;
@@ -346,13 +464,29 @@ function drawPlayer(ctx, level, time) {
   ctx.beginPath(); ctx.arc(13.5, 0, 2, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 
-  // Sneak indicator ring.
-  if (p.sneaking) {
-    ctx.strokeStyle = "rgba(95,242,208,0.75)";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath(); ctx.arc(p.x, p.y, 19, time * 1.5, time * 1.5 + Math.PI * 2); ctx.stroke();
+  // Sneak ring; hugging cover or foliage turns it into a solid "hidden"
+  // ring with a crossed-eye tag, so concealment reads in a still frame.
+  const hidden = nearCover(level, p);
+  if (p.sneaking || hidden) {
+    ctx.strokeStyle = hidden ? "rgba(95,242,208,0.95)" : "rgba(95,242,208,0.7)";
+    ctx.lineWidth = hidden ? 2.8 : 2;
+    ctx.setLineDash(hidden ? [] : [5, 5]);
+    ctx.beginPath(); ctx.arc(p.x, p.y, 20, time * 1.5, time * 1.5 + Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
+  }
+  if (hidden) {
+    ctx.font = "bold 10.5px system-ui, sans-serif";
+    const tw = ctx.measureText("HIDDEN").width + 14;
+    ctx.fillStyle = "rgba(8,11,26,0.88)";
+    roundRect(ctx, p.x - tw / 2, p.y - 42, tw, 16, 8); ctx.fill();
+    ctx.strokeStyle = "rgba(95,242,208,0.9)";
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, p.x - tw / 2, p.y - 42, tw, 16, 8); ctx.stroke();
+    ctx.fillStyle = "#5ff2d0";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("HIDDEN", p.x, p.y - 33.5);
+    ctx.textBaseline = "alphabetic";
   }
 }
 
@@ -366,13 +500,14 @@ export function renderGame(ctx, game, time) {
     ctx.translate((Math.random() - 0.5) * m, (Math.random() - 0.5) * m);
   }
   drawFloor(ctx, level);
-  drawExit(ctx, level);
+  drawPatrolRoutes(ctx, level);
   drawCases(ctx, level);
   drawGems(ctx, level);
   drawCones(ctx, level);
   drawWalls(ctx, level);
+  drawExit(ctx, level, time); // after walls: label/chevrons never clipped
   for (const r of level.ripples) {
-    ctx.strokeStyle = `rgba(255,230,160,${0.8 * (1 - r.age / 1.1)})`;
+    ctx.strokeStyle = `rgba(255,230,160,${0.95 * (1 - r.age / 1.1)})`;
     ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(r.x, r.y, 8 + r.age * 55, 0, Math.PI * 2); ctx.stroke();
     ctx.beginPath(); ctx.arc(r.x, r.y, 4 + r.age * 30, 0, Math.PI * 2); ctx.stroke();
